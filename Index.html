@@ -1,0 +1,348 @@
+
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Converter</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 20px;
+  min-height: 100vh;
+  background: #10131b;
+  color: white;
+  font-family: Arial, sans-serif;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.app {
+  width: 100%;
+  max-width: 430px;
+  background: #202636;
+  padding: 24px;
+  border-radius: 22px;
+  text-align: center;
+}
+
+h1 { font-size: 26px; }
+
+.subtitle {
+  color: #aab3c9;
+  margin-bottom: 25px;
+}
+
+.file-picker {
+  display: block;
+  background: #303b54;
+  border: 2px dashed #8290ff;
+  border-radius: 14px;
+  padding: 20px;
+  cursor: pointer;
+}
+
+.file-picker input {
+  display: block;
+  width: 100%;
+  margin-top: 15px;
+  color: white;
+}
+
+.info {
+  background: #151b29;
+  padding: 15px;
+  margin: 20px 0;
+  border-radius: 12px;
+  line-height: 2;
+}
+
+button {
+  width: 100%;
+  border: none;
+  border-radius: 12px;
+  padding: 15px;
+  background: #6575ff;
+  color: white;
+  font-size: 16px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: .5;
+}
+
+#status {
+  color: #b6c0ff;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+
+#download {
+  display: none;
+  margin-top: 12px;
+  text-decoration: none;
+}
+
+#download button {
+  background: #16a879;
+}
+
+video {
+  display: none;
+  width: 100%;
+  margin-top: 15px;
+  border-radius: 12px;
+  background: black;
+}
+
+</style>
+</head>
+
+<body>
+
+<div class="app">
+
+<h1>MP4 → WEBM</h1>
+<p class="subtitle">Video Compressor</p>
+
+<label class="file-picker">
+  <strong>انتخاب ویدئو از گوشی</strong>
+  <input
+    type="file"
+    id="videoFile"
+    accept="video/*,.mp4"
+  >
+</label>
+
+<p id="fileName">هنوز فایلی انتخاب نشده</p>
+
+<div class="info">
+  فرمت خروجی: WEBM<br>
+  ابعاد: 512 × 512<br>
+  حجم هدف: کمتر از 100 KB<br>
+  پردازش: داخل مرورگر
+</div>
+
+<button id="convertBtn" disabled>
+شروع تبدیل
+</button>
+
+<p id="status">ابتدا ویدئوی خود را انتخاب کن.</p>
+
+<video id="preview" controls playsinline></video>
+
+<a id="download" download="converted.webm">
+<button>دانلود فایل WEBM</button>
+</a>
+
+</div>
+
+<script type="module">
+
+import { FFmpeg } from
+"https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js";
+
+import { toBlobURL } from
+"https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/dist/esm/index.js";
+
+const TARGET = 100 * 1024;
+
+const fileInput = document.getElementById("videoFile");
+const fileName = document.getElementById("fileName");
+const convertBtn = document.getElementById("convertBtn");
+const status = document.getElementById("status");
+const preview = document.getElementById("preview");
+const download = document.getElementById("download");
+
+const ffmpeg = new FFmpeg();
+
+let selectedFile = null;
+let outputURL = null;
+
+fileInput.addEventListener("change", () => {
+
+  selectedFile = fileInput.files?.[0] || null;
+
+  if (!selectedFile) return;
+
+  fileName.textContent =
+    selectedFile.name + " | " +
+    (selectedFile.size / 1024).toFixed(1) + " KB";
+
+  convertBtn.disabled = false;
+  status.textContent = "فایل انتخاب شد و آماده تبدیل است.";
+
+  download.style.display = "none";
+  preview.style.display = "none";
+
+  if (outputURL) {
+    URL.revokeObjectURL(outputURL);
+    outputURL = null;
+  }
+
+});
+
+convertBtn.addEventListener("click", async () => {
+
+  if (!selectedFile) {
+    status.textContent = "ابتدا یک ویدئو انتخاب کن.";
+    return;
+  }
+
+  convertBtn.disabled = true;
+  fileInput.disabled = true;
+  download.style.display = "none";
+
+  try {
+
+    status.textContent = "در حال بارگذاری موتور تبدیل...";
+
+    if (!ffmpeg.loaded) {
+
+      const base =
+      "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+
+      await ffmpeg.load({
+        coreURL: await toBlobURL(
+          base + "/ffmpeg-core.js",
+          "text/javascript"
+        ),
+        wasmURL: await toBlobURL(
+          base + "/ffmpeg-core.wasm",
+          "application/wasm"
+        )
+      });
+
+    }
+
+    status.textContent = "در حال آماده‌سازی فایل...";
+
+    const duration = await readDuration(selectedFile);
+
+    if (!Number.isFinite(duration) || duration <= 0) {
+      throw new Error("مدت ویدئو قابل تشخیص نیست.");
+    }
+
+    const data = new Uint8Array(
+      await selectedFile.arrayBuffer()
+    );
+
+    await ffmpeg.writeFile("input.mp4", data);
+
+    let bitrate = Math.max(
+      1,
+      Math.floor((TARGET * 8 * 0.88 / duration - 12000) / 1000)
+    );
+
+    let result;
+    let size = Infinity;
+
+    for (let i = 1; i <= 8; i++) {
+
+      status.textContent =
+        `در حال فشرده‌سازی... ${i} از 8`;
+
+      try {
+        await ffmpeg.deleteFile("output.webm");
+      } catch {}
+
+      await ffmpeg.exec([
+        "-y",
+        "-i", "input.mp4",
+
+        "-vf",
+        "scale=512:512:force_original_aspect_ratio=increase,crop=512:512",
+
+        "-an",
+        "-c:v", "libvpx",
+        "-b:v", `${bitrate}k`,
+        "-deadline", "realtime",
+        "-cpu-used", "8",
+        "-threads", "1",
+        "-f", "webm",
+        "output.webm"
+      ]);
+
+      result = await ffmpeg.readFile("output.webm");
+      size = result.length;
+
+      if (size <= TARGET) break;
+
+      bitrate = Math.max(1, Math.floor(bitrate * 0.7));
+
+    }
+
+    if (size > TARGET) {
+      throw new Error(
+        "حجم به زیر 100KB نرسید. ویدئوی کوتاه‌تری انتخاب کن."
+      );
+    }
+
+    const blob = new Blob([result], {
+      type: "video/webm"
+    });
+
+    outputURL = URL.createObjectURL(blob);
+
+    download.href = outputURL;
+    download.style.display = "block";
+
+    preview.src = outputURL;
+    preview.style.display = "block";
+
+    status.textContent =
+      "تبدیل موفق! حجم نهایی: " +
+      (size / 1024).toFixed(2) + " KB";
+
+    await ffmpeg.deleteFile("input.mp4");
+    await ffmpeg.deleteFile("output.webm");
+
+  } catch (error) {
+
+    status.textContent = "خطا: " + error.message;
+
+  } finally {
+
+    convertBtn.disabled = false;
+    fileInput.disabled = false;
+
+  }
+
+});
+
+function readDuration(file) {
+
+  return new Promise((resolve, reject) => {
+
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(file);
+
+    video.preload = "metadata";
+
+    video.onloadedmetadata = () => {
+      const duration = video.duration;
+      URL.revokeObjectURL(url);
+      resolve(duration);
+    };
+
+    video.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("خواندن ویدئو ناموفق بود."));
+    };
+
+    video.src = url;
+
+  });
+
+}
+
+</script>
+
+</body>
+</html>
