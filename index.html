@@ -5,12 +5,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#10131b">
-<title>Video Converter</title>
+<title>Telegram Video Sticker Converter</title>
 
 <style>
-* {
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; }
 
 body {
   margin: 0;
@@ -33,10 +31,7 @@ body {
   text-align: center;
 }
 
-h1 {
-  font-size: 26px;
-  margin-top: 5px;
-}
+h1 { font-size: 25px; }
 
 .subtitle {
   color: #aab3c9;
@@ -65,6 +60,7 @@ h1 {
   margin: 20px 0;
   border-radius: 12px;
   line-height: 2;
+  text-align: right;
 }
 
 button {
@@ -86,7 +82,7 @@ button:disabled {
 
 #status {
   color: #b6c0ff;
-  line-height: 1.9;
+  line-height: 1.8;
   overflow-wrap: anywhere;
 }
 
@@ -108,24 +104,23 @@ video {
   background: black;
 }
 
-#progressBox {
+.progress-box {
   display: none;
+  height: 9px;
   background: #151b29;
   border-radius: 10px;
-  padding: 4px;
-  margin-top: 15px;
   overflow: hidden;
+  margin-top: 15px;
 }
 
-#progressBar {
-  height: 8px;
+#progress {
+  height: 100%;
   width: 0%;
   background: #6575ff;
-  border-radius: 10px;
   transition: width .2s;
 }
 
-#resultInfo {
+#result {
   color: #16d6a0;
   line-height: 1.8;
   overflow-wrap: anywhere;
@@ -136,7 +131,6 @@ video {
   color: #aab3c9;
   line-height: 1.8;
 }
-
 </style>
 </head>
 
@@ -145,79 +139,65 @@ video {
 <div class="app">
 
 <h1>MP4 → WEBM</h1>
-
-<p class="subtitle">Video Compressor</p>
+<p class="subtitle">Telegram Video Sticker Maker</p>
 
 <label class="file-picker">
-
-<strong>انتخاب ویدئو از گوشی</strong>
-
-<input
-  type="file"
-  id="videoFile"
-  accept="video/mp4,video/*"
->
-
+  <strong>انتخاب ویدئو از گوشی</strong>
+  <input
+    type="file"
+    id="videoFile"
+    accept="video/*,.mp4"
+  >
 </label>
 
-<p id="fileName">
-هنوز فایلی انتخاب نشده
-</p>
+<p id="fileName">هنوز فایلی انتخاب نشده</p>
 
 <div class="info">
-
-فرمت خروجی: WEBM<br>
-
-کدک: VP8<br>
-
-ابعاد: 512 × 512<br>
-
-فریم: 30 FPS<br>
-
-صدا: ندارد<br>
-
-حجم هدف: کمتر از 100 KB<br>
-
-پردازش: داخل مرورگر
-
+  فرمت: WEBM<br>
+  کدک: VP9<br>
+  ابعاد: 512 × 512<br>
+  FPS: 30<br>
+  حداکثر زمان: 3 ثانیه<br>
+  صدا: بدون صدا<br>
+  کانال آلفا: فعال<br>
+  حجم هدف: کمتر از 100 KB
 </div>
 
 <button id="convertBtn" disabled>
 شروع تبدیل
 </button>
 
-<div id="progressBox">
-<div id="progressBar"></div>
+<div class="progress-box" id="progressBox">
+  <div id="progress"></div>
 </div>
 
 <p id="status">
 ابتدا ویدئوی خود را انتخاب کن.
 </p>
 
-<p id="resultInfo"></p>
+<p id="result"></p>
 
 <video id="preview" controls playsinline></video>
 
-<a id="download" download="converted.webm">
-
-<button>
-دانلود فایل WEBM
-</button>
-
+<a id="download" download="telegram-sticker.webm">
+  <button>دانلود استیکر WEBM</button>
 </a>
 
 <p class="small">
-پردازش مستقیماً روی دستگاه شما انجام می‌شود.
+پردازش ویدئو داخل مرورگر انجام می‌شود.
 </p>
 
 </div>
 
-<script>
+<script type="module">
+
+import { FFmpeg } from
+"https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js";
+
+const CORE =
+"https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
 
 const TARGET = 100 * 1024;
-const WIDTH = 512;
-const HEIGHT = 512;
-const FPS = 30;
 
 const fileInput = document.getElementById("videoFile");
 const fileName = document.getElementById("fileName");
@@ -226,13 +206,251 @@ const status = document.getElementById("status");
 const preview = document.getElementById("preview");
 const download = document.getElementById("download");
 const progressBox = document.getElementById("progressBox");
-const progressBar = document.getElementById("progressBar");
-const resultInfo = document.getElementById("resultInfo");
+const progress = document.getElementById("progress");
+const resultInfo = document.getElementById("result");
+
+const ffmpeg = new FFmpeg();
 
 let selectedFile = null;
 let outputURL = null;
 let inputURL = null;
-let isConverting = false;
+let busy = false;
+
+function toBlobURL(url, type) {
+  return fetch(url).then(async response => {
+    if (!response.ok) {
+      throw new Error("بارگذاری فایل موتور تبدیل ناموفق بود.");
+    }
+
+    return URL.createObjectURL(
+      new Blob([await response.arrayBuffer()], { type })
+    );
+  });
+}
+
+/*
+  Worker اختصاصی داخل Blob.
+  این Worker جایگزین Worker خارجی پکیج FFmpeg می‌شود.
+*/
+
+const workerSource = `
+let core = null;
+
+const TYPES = {
+  LOAD: "LOAD",
+  EXEC: "EXEC",
+  WRITE_FILE: "WRITE_FILE",
+  READ_FILE: "READ_FILE",
+  DELETE_FILE: "DELETE_FILE",
+  LOG: "LOG",
+  PROGRESS: "PROGRESS",
+  ERROR: "ERROR"
+};
+
+async function loadCore(data) {
+
+  const module = await import(data.coreURL);
+
+  const factory = module.default;
+
+  core = await factory({
+    mainScriptUrlOrBlob:
+      data.coreURL + "#" +
+      btoa(JSON.stringify({
+        wasmURL: data.wasmURL
+      }))
+  });
+
+  core.setLogger(info => {
+    self.postMessage({
+      type: TYPES.LOG,
+      data: info
+    });
+  });
+
+  core.setProgress(info => {
+    self.postMessage({
+      type: TYPES.PROGRESS,
+      data: info
+    });
+  });
+
+  return true;
+}
+
+self.onmessage = async event => {
+
+  const { id, type, data } = event.data;
+
+  try {
+
+    let output;
+
+    switch (type) {
+
+      case TYPES.LOAD:
+        output = await loadCore(data);
+        break;
+
+      case TYPES.WRITE_FILE:
+        core.FS.writeFile(data.path, data.data);
+        output = true;
+        break;
+
+      case TYPES.READ_FILE:
+        output = core.FS.readFile(data.path);
+        break;
+
+      case TYPES.DELETE_FILE:
+        core.FS.unlink(data.path);
+        output = true;
+        break;
+
+      case TYPES.EXEC:
+
+        core.setTimeout(data.timeout || -1);
+        core.exec(...data.args);
+
+        output = core.ret;
+
+        core.reset();
+
+        break;
+
+      default:
+        throw new Error("Unknown FFmpeg command.");
+
+    }
+
+    const transfer =
+      output instanceof Uint8Array
+        ? [output.buffer]
+        : [];
+
+    self.postMessage({
+      id,
+      type,
+      data: output
+    }, transfer);
+
+  } catch (error) {
+
+    self.postMessage({
+      id,
+      type: TYPES.ERROR,
+      data: String(error)
+    });
+
+  }
+
+};
+`;
+
+let worker = null;
+let workerURL = null;
+let nextId = 0;
+const pending = new Map();
+
+function createWorker() {
+
+  const blob = new Blob(
+    [workerSource],
+    { type: "text/javascript" }
+  );
+
+  workerURL = URL.createObjectURL(blob);
+
+  worker = new Worker(workerURL, {
+    type: "module"
+  });
+
+  worker.onmessage = event => {
+
+    const { id, type, data } = event.data;
+
+    if (type === "LOG") {
+      return;
+    }
+
+    if (type === "PROGRESS") {
+      return;
+    }
+
+    const task = pending.get(id);
+
+    if (!task) return;
+
+    pending.delete(id);
+
+    if (type === "ERROR") {
+      task.reject(new Error(data));
+    } else {
+      task.resolve(data);
+    }
+
+  };
+
+  worker.onerror = event => {
+
+    for (const task of pending.values()) {
+      task.reject(new Error(
+        event.message || "خطای Worker"
+      ));
+    }
+
+    pending.clear();
+
+  };
+
+}
+
+function send(type, data) {
+
+  return new Promise((resolve, reject) => {
+
+    const id = ++nextId;
+
+    pending.set(id, { resolve, reject });
+
+    worker.postMessage({
+      id,
+      type,
+      data
+    });
+
+  });
+
+}
+
+async function loadFFmpeg() {
+
+  if (ffmpeg.loaded) return;
+
+  status.textContent =
+    "در حال بارگذاری موتور FFmpeg...";
+
+  if (!worker) {
+    createWorker();
+  }
+
+  const coreURL = await toBlobURL(
+    CORE + "/ffmpeg-core.js",
+    "text/javascript"
+  );
+
+  const wasmURL = await toBlobURL(
+    CORE + "/ffmpeg-core.wasm",
+    "application/wasm"
+  );
+
+  await send("LOAD", {
+    coreURL,
+    wasmURL
+  });
+
+  ffmpeg.loaded = true;
+
+}
 
 fileInput.addEventListener("change", () => {
 
@@ -253,7 +471,8 @@ fileInput.addEventListener("change", () => {
 
   fileName.textContent =
     selectedFile.name + " | " +
-    (selectedFile.size / 1024).toFixed(1) + " KB";
+    (selectedFile.size / 1024).toFixed(1) +
+    " KB";
 
   convertBtn.disabled = false;
 
@@ -266,245 +485,39 @@ fileInput.addEventListener("change", () => {
   preview.style.display = "none";
   progressBox.style.display = "none";
 
-  preview.removeAttribute("src");
-
 });
 
-function loadVideo(url) {
+async function readDuration(file) {
 
   return new Promise((resolve, reject) => {
 
     const video = document.createElement("video");
 
-    video.preload = "auto";
-    video.muted = true;
-    video.playsInline = true;
+    const url = URL.createObjectURL(file);
+
+    video.preload = "metadata";
 
     video.onloadedmetadata = () => {
 
-      if (
-        !Number.isFinite(video.duration) ||
-        video.duration <= 0 ||
-        !video.videoWidth ||
-        !video.videoHeight
-      ) {
-        reject(new Error("مشخصات ویدئو قابل تشخیص نیست."));
-        return;
-      }
+      const duration = video.duration;
 
-      resolve(video);
+      URL.revokeObjectURL(url);
+
+      resolve(duration);
 
     };
 
     video.onerror = () => {
-      reject(new Error("خواندن ویدئو ناموفق بود."));
+
+      URL.revokeObjectURL(url);
+
+      reject(new Error(
+        "خواندن اطلاعات ویدئو ناموفق بود."
+      ));
+
     };
 
     video.src = url;
-
-    video.load();
-
-  });
-
-}
-
-function drawFrame(ctx, video) {
-
-  const sourceWidth = video.videoWidth;
-  const sourceHeight = video.videoHeight;
-
-  const scale = Math.max(
-    WIDTH / sourceWidth,
-    HEIGHT / sourceHeight
-  );
-
-  const cropWidth = WIDTH / scale;
-  const cropHeight = HEIGHT / scale;
-
-  const sx = (sourceWidth - cropWidth) / 2;
-  const sy = (sourceHeight - cropHeight) / 2;
-
-  ctx.drawImage(
-    video,
-    sx,
-    sy,
-    cropWidth,
-    cropHeight,
-    0,
-    0,
-    WIDTH,
-    HEIGHT
-  );
-
-}
-
-function recordVideo(video, bitrate, mimeType) {
-
-  return new Promise(async (resolve, reject) => {
-
-    const canvas = document.createElement("canvas");
-
-    canvas.width = WIDTH;
-    canvas.height = HEIGHT;
-
-    const ctx = canvas.getContext("2d", {
-      alpha: false
-    });
-
-    if (!ctx || !canvas.captureStream) {
-      reject(new Error("مرورگر از پردازش ویدئو پشتیبانی نمی‌کند."));
-      return;
-    }
-
-    let stream;
-    let recorder;
-    let animationFrame = null;
-    let settled = false;
-
-    const chunks = [];
-
-    function cleanup() {
-
-      if (animationFrame !== null) {
-        cancelAnimationFrame(animationFrame);
-      }
-
-      if (stream) {
-        stream.getTracks().forEach(track => track.stop());
-      }
-
-      video.onended = null;
-      video.onpause = null;
-
-    }
-
-    function fail(error) {
-
-      if (settled) return;
-
-      settled = true;
-
-      cleanup();
-
-      try {
-        if (recorder && recorder.state !== "inactive") {
-          recorder.stop();
-        }
-      } catch {}
-
-      reject(error);
-
-    }
-
-    try {
-
-      if (video.currentTime > 0) {
-
-        await new Promise((resolveSeek, rejectSeek) => {
-
-          video.addEventListener(
-            "seeked",
-            resolveSeek,
-            { once: true }
-          );
-
-          video.addEventListener(
-            "error",
-            rejectSeek,
-            { once: true }
-          );
-
-          video.currentTime = 0;
-
-        });
-
-      }
-
-      drawFrame(ctx, video);
-
-      stream = canvas.captureStream(FPS);
-
-      recorder = new MediaRecorder(stream, {
-        mimeType: mimeType,
-        videoBitsPerSecond: bitrate
-      });
-
-      recorder.ondataavailable = event => {
-
-        if (event.data && event.data.size > 0) {
-          chunks.push(event.data);
-        }
-
-      };
-
-      recorder.onerror = event => {
-
-        fail(
-          event.error ||
-          new Error("خطا در ضبط ویدئو.")
-        );
-
-      };
-
-      recorder.onstop = () => {
-
-        if (settled) return;
-
-        settled = true;
-
-        cleanup();
-
-        resolve(
-          new Blob(chunks, {
-            type: mimeType
-          })
-        );
-
-      };
-
-      video.onended = () => {
-
-        if (recorder.state !== "inactive") {
-          recorder.stop();
-        }
-
-      };
-
-      function render() {
-
-        if (
-          recorder.state === "inactive" ||
-          video.ended
-        ) {
-          return;
-        }
-
-        drawFrame(ctx, video);
-
-        const percent = Math.min(
-          100,
-          (video.currentTime / video.duration) * 100
-        );
-
-        status.textContent =
-          "در حال ضبط ویدئو: " +
-          percent.toFixed(0) + "%";
-
-        animationFrame = requestAnimationFrame(render);
-
-      }
-
-      recorder.start(250);
-
-      animationFrame = requestAnimationFrame(render);
-
-      await video.play();
-
-    } catch (error) {
-
-      fail(error);
-
-    }
 
   });
 
@@ -512,41 +525,9 @@ function recordVideo(video, bitrate, mimeType) {
 
 convertBtn.addEventListener("click", async () => {
 
-  if (!selectedFile || isConverting) return;
+  if (!selectedFile || busy) return;
 
-  if (!window.MediaRecorder) {
-
-    status.textContent =
-      "مرورگر شما از MediaRecorder پشتیبانی نمی‌کند.";
-
-    return;
-
-  }
-
-  if (!HTMLCanvasElement.prototype.captureStream) {
-
-    status.textContent =
-      "مرورگر شما از ضبط Canvas پشتیبانی نمی‌کند.";
-
-    return;
-
-  }
-
-  const mimeType = [
-    "video/webm;codecs=vp8",
-    "video/webm"
-  ].find(type => MediaRecorder.isTypeSupported(type));
-
-  if (!mimeType) {
-
-    status.textContent =
-      "فرمت WEBM در این مرورگر پشتیبانی نمی‌شود.";
-
-    return;
-
-  }
-
-  isConverting = true;
+  busy = true;
 
   convertBtn.disabled = true;
   fileInput.disabled = true;
@@ -557,83 +538,134 @@ convertBtn.addEventListener("click", async () => {
   resultInfo.textContent = "";
 
   progressBox.style.display = "block";
-  progressBar.style.width = "0%";
+  progress.style.width = "0%";
 
   try {
 
-    status.textContent = "در حال آماده‌سازی ویدئو...";
+    if (!ffmpeg.loaded) {
+      await loadFFmpeg();
+    }
 
-    const video = await loadVideo(inputURL);
+    status.textContent =
+      "در حال آماده‌سازی ویدئو...";
 
-    const duration = video.duration;
+    const duration = await readDuration(selectedFile);
+
+    if (!Number.isFinite(duration) || duration <= 0) {
+      throw new Error("مدت ویدئو قابل تشخیص نیست.");
+    }
+
+    const effectiveDuration = Math.min(duration, 3);
+
+    const data = new Uint8Array(
+      await selectedFile.arrayBuffer()
+    );
+
+    await send("WRITE_FILE", {
+      path: "input.mp4",
+      data
+    });
 
     let bitrate = Math.max(
-      1000,
+      5,
       Math.floor(
-        (TARGET * 8 * 0.82 / duration) - 10000
+        TARGET * 8 * 0.85 /
+        effectiveDuration / 1000
       )
     );
 
-    let result = null;
-
+    let output;
     let size = Infinity;
 
     for (let i = 1; i <= 8; i++) {
 
       status.textContent =
-        "مرحله فشرده‌سازی " + i + " از 8";
+        "فشرده‌سازی VP9 - مرحله " +
+        i + " از 8";
 
-      progressBar.style.width =
+      progress.style.width =
         (((i - 1) / 8) * 100) + "%";
 
-      result = await recordVideo(
-        video,
-        bitrate,
-        mimeType
-      );
+      try {
+        await send("DELETE_FILE", {
+          path: "output.webm"
+        });
+      } catch {}
 
-      size = result.size;
+      const exitCode = await send("EXEC", {
+        args: [
+          "-y",
+          "-i", "input.mp4",
 
-      if (size <= TARGET) {
-        break;
+          "-t", "3",
+
+          "-vf",
+          "fps=30,scale=512:512:force_original_aspect_ratio=increase,crop=512:512,setsar=1",
+
+          "-an",
+
+          "-c:v", "libvpx-vp9",
+          "-pix_fmt", "yuva420p",
+
+          "-b:v", bitrate + "k",
+          "-maxrate", bitrate + "k",
+          "-bufsize", Math.max(10, bitrate * 2) + "k",
+
+          "-deadline", "realtime",
+          "-cpu-used", "8",
+          "-threads", "1",
+          "-auto-alt-ref", "0",
+
+          "-f", "webm",
+          "output.webm"
+        ]
+      });
+
+      if (exitCode !== 0) {
+        throw new Error(
+          "تبدیل VP9 ناموفق بود. ممکن است نسخه موتور از این کدک پشتیبانی نکند."
+        );
       }
 
-      const newBitrate = Math.max(
-        1000,
+      output = await send("READ_FILE", {
+        path: "output.webm"
+      });
+
+      size = output.length;
+
+      if (size <= TARGET) break;
+
+      bitrate = Math.max(
+        5,
         Math.floor(bitrate * 0.7)
       );
 
-      if (newBitrate === bitrate) {
-        break;
-      }
-
-      bitrate = newBitrate;
-
     }
-
-    progressBar.style.width = "100%";
 
     if (size > TARGET) {
 
       throw new Error(
-        "حجم به زیر 100KB نرسید. ویدئوی کوتاه‌تری انتخاب کن."
+        "حجم به زیر 100KB نرسید. ویدئوی کوتاه‌تر یا ساده‌تری انتخاب کن."
       );
 
     }
 
-    if (outputURL) {
-      URL.revokeObjectURL(outputURL);
-    }
+    const blob = new Blob(
+      [output],
+      { type: "video/webm" }
+    );
 
-    outputURL = URL.createObjectURL(result);
+    outputURL = URL.createObjectURL(blob);
 
     download.href = outputURL;
-    download.download = "converted.webm";
+    download.download = "telegram-sticker.webm";
 
     download.style.display = "block";
 
     preview.src = outputURL;
     preview.style.display = "block";
+
+    progress.style.width = "100%";
 
     resultInfo.textContent =
       "حجم نهایی: " +
@@ -641,7 +673,17 @@ convertBtn.addEventListener("click", async () => {
       " KB";
 
     status.textContent =
-      "تبدیل با موفقیت انجام شد!";
+      "تبدیل VP9 با موفقیت انجام شد!";
+
+    try {
+      await send("DELETE_FILE", {
+        path: "input.mp4"
+      });
+
+      await send("DELETE_FILE", {
+        path: "output.webm"
+      });
+    } catch {}
 
   } catch (error) {
 
@@ -650,7 +692,7 @@ convertBtn.addEventListener("click", async () => {
 
   } finally {
 
-    isConverting = false;
+    busy = false;
 
     convertBtn.disabled = false;
     fileInput.disabled = false;
@@ -667,6 +709,14 @@ window.addEventListener("beforeunload", () => {
 
   if (inputURL) {
     URL.revokeObjectURL(inputURL);
+  }
+
+  if (worker) {
+    worker.terminate();
+  }
+
+  if (workerURL) {
+    URL.revokeObjectURL(workerURL);
   }
 
 });
